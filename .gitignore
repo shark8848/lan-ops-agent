@@ -8,3 +8,9 @@ config.toml
 *.key
 *.crt
 token
+admin-token
+portal/node_modules/
+portal/test-results/
+portal/playwright-report/
+portal/.browser-cache/
+lan_agent/portal_dist/

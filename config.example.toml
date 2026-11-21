@@ -1,6 +1,10 @@
 workspace = "~/lan-workspace"
 state_dir = "~/.local/state/lan-agent"
 token_file = "~/.config/lan-agent/token"
+admin_token_file = "~/.config/lan-agent/admin-token"
+
+# First import only: empty means deny all IPs. Edit the imported token in Portal.
+bootstrap_allowed_cidrs = []
 
 # Replace with this VM's address, matching the certificate SAN.
 host = "0.0.0.0"

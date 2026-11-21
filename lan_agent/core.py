@@ -3,7 +3,9 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+from contextvars import ContextVar
 import hashlib
+import ipaddress
 import io
 import json
 import logging
@@ -19,7 +21,10 @@ import time
 import uuid
 import zipfile
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+
+audit_context: ContextVar[dict[str, str] | None] = ContextVar("audit_context", default=None)
 
 
 class AgentError(Exception):
@@ -41,6 +46,8 @@ class Settings(BaseModel):
     workspace: Path
     state_dir: Path
     token_file: Path
+    admin_token_file: Path = Path("~/.config/lan-agent/admin-token")
+    bootstrap_allowed_cidrs: list[str] = Field(default_factory=list, max_length=64)
     host: str = "127.0.0.1"
     port: int = Field(default=8080, ge=1024, le=65535)
     allowed_hosts: list[str] = Field(default_factory=lambda: ["localhost", "127.0.0.1"])
@@ -51,6 +58,11 @@ class Settings(BaseModel):
     enable_deploy: bool = False
     max_jobs: int = Field(default=4, ge=1, le=16)
     apps: dict[str, AppProfile] = Field(default_factory=dict)
+
+    @field_validator("bootstrap_allowed_cidrs")
+    @classmethod
+    def validate_cidrs(cls, values: list[str]) -> list[str]:
+        return list(dict.fromkeys(str(ipaddress.ip_network(value, strict=False)) for value in values))
 
 
 class Command(BaseModel):
@@ -97,7 +109,6 @@ class Agent:
         self.deploy_lock = asyncio.Lock()
         self.active_deployments: set[asyncio.Task[dict[str, object]]] = set()
         self.closing = False
-        self.audit("startup", exec_enabled=settings.enable_exec, deploy_enabled=settings.enable_deploy)
 
     @property
     def db(self) -> sqlite3.Connection:
@@ -117,15 +128,59 @@ class Agent:
                 exit_code INTEGER, output BLOB, truncated INTEGER, error TEXT
             )"""
         )
+        columns = {row["name"] for row in db.execute("PRAGMA table_info(jobs)")}
+        for column in ("actor", "peer_ip"):
+            if column not in columns:
+                db.execute(f"ALTER TABLE jobs ADD COLUMN {column} TEXT")
+        db.execute(
+            """CREATE TABLE IF NOT EXISTS audit_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, time REAL NOT NULL,
+                event TEXT NOT NULL, actor TEXT, peer_ip TEXT, request_id TEXT, details TEXT NOT NULL
+            )"""
+        )
+        db.execute("CREATE INDEX IF NOT EXISTS audit_event_name ON audit_events(event, id)")
         db.execute(
             "UPDATE jobs SET status='interrupted', error='Agent restarted during execution' "
             "WHERE status IN ('queued', 'running')"
         )
         db.commit()
         self._db = db
+        self.audit("startup", exec_enabled=self.settings.enable_exec, deploy_enabled=self.settings.enable_deploy)
 
     def audit(self, event: str, **fields: object) -> None:
-        self.log.info(json.dumps({"time": time.time(), "event": event, **fields}))
+        context = audit_context.get() or {}
+        now = time.time()
+        if self._db is not None:
+            cursor = self._db.execute(
+                "INSERT INTO audit_events(time,event,actor,peer_ip,request_id,details) VALUES (?,?,?,?,?,?)",
+                (now, event, context.get("actor"), context.get("peer_ip"),
+                 context.get("request_id"), json.dumps(fields)),
+            )
+            self._db.execute("DELETE FROM audit_events WHERE id <= ?", (cursor.lastrowid - 10000,))
+            self._db.commit()
+        self.log.info(json.dumps({"time": now, "event": event, **context, **fields}))
+
+    def list_audit(
+        self, event: str = "", actor: str = "", peer_ip: str = "",
+        before: int | None = None, limit: int = 50,
+    ) -> dict[str, object]:
+        if not 1 <= limit <= 200:
+            raise AgentError("Audit page size must be 1-200")
+        clauses = []
+        values: list[object] = []
+        for column, value in (("event", event), ("actor", actor), ("peer_ip", peer_ip)):
+            if value:
+                clauses.append(f"{column} = ?")
+                values.append(value)
+        if before is not None:
+            clauses.append("id < ?")
+            values.append(before)
+        where = " WHERE " + " AND ".join(clauses) if clauses else ""
+        rows = self.db.execute(
+            "SELECT * FROM audit_events" + where + " ORDER BY id DESC LIMIT ?", (*values, limit + 1)
+        ).fetchall()
+        items = [{**dict(row), "details": json.loads(row["details"])} for row in rows[:limit]]
+        return {"items": items, "next_cursor": items[-1]["id"] if len(rows) > limit else None}
 
     def workspace_path(self, name: str) -> Path:
         path = (self.root / name).resolve()
@@ -224,9 +279,11 @@ class Agent:
             "DELETE FROM jobs WHERE id IN (SELECT id FROM jobs "
             "WHERE status NOT IN ('queued','running') ORDER BY created DESC LIMIT -1 OFFSET 199)"
         )
+        context = audit_context.get() or {}
         self.db.execute(
-            "INSERT INTO jobs VALUES (?, ?, 'queued', NULL, ?, 0, NULL)",
-            (job_id, time.time(), b""),
+            "INSERT INTO jobs(id,created,status,output,truncated,actor,peer_ip) "
+            "VALUES (?, ?, 'queued', ?, 0, ?, ?)",
+            (job_id, time.time(), b"", context.get("actor"), context.get("peer_ip")),
         )
         self.db.commit()
         event = asyncio.Event()
@@ -337,7 +394,8 @@ class Agent:
     def list_jobs(self) -> list[dict[str, object]]:
         return [
             dict(row) for row in self.db.execute(
-                "SELECT id, created, status, exit_code, truncated, error FROM jobs ORDER BY created DESC LIMIT 200"
+                "SELECT id, created, status, exit_code, truncated, error, actor, peer_ip "
+                "FROM jobs ORDER BY created DESC LIMIT 200"
             )
         ]
 

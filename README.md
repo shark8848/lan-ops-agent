@@ -6,6 +6,7 @@
 ```text
 Codex / Claude Code -- Streamable HTTP MCP --> https://VM:8080/mcp
 curl / CI           -- JSON HTTP API -------> https://VM:8080/api/v1/*
+Browser             -- Admin Portal -------> https://VM:8080/portal/
                                                  |
                                       同一个用户权限执行层
                                       命令任务 / 文件 / 制品发布
@@ -22,12 +23,18 @@ curl / CI           -- JSON HTTP API -------> https://VM:8080/api/v1/*
 - 同一组功能提供 REST 与 MCP，MCP 不另起端口。使用官方 MCP Python SDK 的受维护
   1.x API，依赖限定 `mcp>=1.30,<2`，避免自动升级到不兼容的 2.x。
 - 持久化任务状态、限量输出与滚动审计日志。进程重启不会自动重跑命令。
+- 管理 Portal：Vite + React + TypeScript，同源部署，无需额外生产端口或 Node 常驻进程。
+  独立管理员 Token 登录，管理每个接入 Token 的 IP/CIDR、操作权限、过期和撤销，
+  监控 Job 输出与状态，查询带操作者和来源 IP 的审计事件。
 
 **这不是 OS 沙箱，也不是多租户平台。** 开启任意命令执行意味着客户端获得这个
 Linux 用户的全部权限。工作区限制只约束文件 API 和命令起始目录，不能阻止命令
 访问该用户可读的其他目录、网络、密钥或进程。不要使用存有重要凭据的日常账户；
 最好请管理员创建专用普通账户。具有该用户权限的进程也能修改 Agent 的配置和状态。
 发布应用、替换会被执行的代码同样可能触发该用户权限下的代码执行，不属于低权限操作。
+管理员/接入 Token 的区分是协议层授权，不是 OS 隔离：具有命令执行能力的客户端
+可能读取同一用户的 `admin-token` 文件。因此写入和执行能力只能授予同等级可信客户端；
+若需要阻止执行者获取管理凭据，必须把管理面与执行器拆到不同 OS 身份/隔离环境。
 
 本版不提供系统级软件安装、系统服务管理、交互式终端或断点调试协议。可以通过
 任务查询日志、运行诊断程序和用户权限下的测试。系统级操作需管理员另行授权。
@@ -35,11 +42,17 @@ Linux 用户的全部权限。工作区限制只约束文件 API 和命令起始
 
 ## 1. 安装
 
-需要 Linux、Python 3.11+、可用的 Python venv。在虚拟机控制台上传/挂载源代码包，
-解压到 `~/lan-agent`，然后以普通用户执行：
+需要 Linux、Python 3.11+、可用的 Python venv。**源码构建**还需要 Node.js 22.12+
+或其他 Vite 支持的版本（包括 Node 24/26）。生产运行只需要 Python；
+也可以在构建机器上生成包含 Portal 的 wheel，再安装到虚拟机。
+在虚拟机控制台上传/挂载源代码包，解压到 `~/lan-agent`，以普通用户执行：
 
 ```bash
 cd ~/lan-agent
+cd portal
+npm ci
+npm run build
+cd ..
 python3 -m venv .venv
 .venv/bin/python -m pip install .
 
@@ -48,16 +61,21 @@ mkdir -p ~/.config/lan-agent ~/.local/state/lan-agent ~/lan-workspace
 chmod 700 ~/.config/lan-agent ~/.local/state/lan-agent
 cp config.example.toml ~/.config/lan-agent/config.toml
 .venv/bin/python -c 'import secrets; from pathlib import Path; Path.home().joinpath(".config/lan-agent/token").write_text(secrets.token_urlsafe(48) + "\n")'
-chmod 600 ~/.config/lan-agent/token
+.venv/bin/python -c 'import secrets; from pathlib import Path; Path.home().joinpath(".config/lan-agent/admin-token").write_text(secrets.token_urlsafe(48) + "\n")'
+chmod 600 ~/.config/lan-agent/token ~/.config/lan-agent/admin-token
 ```
 
-不要再次执行 token 生成命令来进行日常启动，否则客户端旧 token 会失效。
-轮换时先生成新 token，再重启 Agent 并更新所有客户端。
+**两个 Token 必须不同。** `admin-token` 只用于管理 Portal/API，不能执行运维 API/MCP；
+接入 Token 也不能访问管理 API。管理员凭据每次启动从文件读取，轮换后必须重启。
+`token` 文件只在首次初始化时作为 `bootstrap` 接入凭据导入数据库；
+之后修改该文件不会覆盖 Portal 中的策略，也不会重新启用已经撤销的凭据。
+接入 Token 的日常创建和撤销在 Portal 中完成，不要反复运行初始化命令。
 
 如果虚拟机没有外网：在相同操作系统/架构、相同 Python 小版本的联网环境准备依赖，
 通过你已有的合法文件传输渠道送入虚拟机：
 
 ```bash
+# 先在构建机器完成上述 npm ci / npm run build，确保前端被打入 wheel。
 python3 -m pip wheel --wheel-dir wheelhouse .
 # 将 wheelhouse 与源代码一同传入虚拟机，再执行：
 .venv/bin/python -m pip install --no-index --find-links wheelhouse lan-ops-agent
@@ -89,6 +107,8 @@ chmod 600 ~/.config/lan-agent/server.key
 workspace = "~/lan-workspace"
 state_dir = "~/.local/state/lan-agent"
 token_file = "~/.config/lan-agent/token"
+admin_token_file = "~/.config/lan-agent/admin-token"
+bootstrap_allowed_cidrs = []
 host = "0.0.0.0"
 port = 8080
 allowed_hosts = ["192.168.1.100"]
@@ -102,6 +122,8 @@ max_jobs = 4
 
 `allowed_hosts` 是客户端访问用的主机名/IP，不含协议、路径或端口，不允许通配符。
 `workspace` 与 `state_dir` 必须分开且不能互相嵌套。修改配置后需要重启。
+`allowed_hosts` **不是客户端 IP 白名单**；接入来源由每个 Token 的 `allowed_cidrs` 控制。
+`bootstrap_allowed_cidrs` 仅用于首次导入旧 Token；默认空列表，任何来源都不放行。
 
 前台启动：
 
@@ -112,9 +134,14 @@ max_jobs = 4
 程序拒绝以 root 启动；不要绕开 CLI 直接使用 uvicorn 启动生产服务。CLI 还负责
 token 文件权限检查、TLS 配置检查和单实例文件锁。必须单进程运行，不能配置多 worker。
 
+先在浏览器打开 `https://192.168.1.100:8080/portal/`，使用 `admin-token` 登录。
+管理员可从“接入授权”创建客户端 Token，填写客户端实际 IP/CIDR 和权限，
+或者编辑已导入的 `Initial access token`。**配置 IP 白名单后**再测试客户端 API。
+新 Token 只显示一次，请立即安全保存；浏览器退出或刷新后不保存管理员凭据。
+
 将 `server.crt`（或内网 CA 公钥证书）安全地复制到电脑，并通过独立可信渠道确认指纹。
 **不要复制 `server.key`。** token 则通过可信渠道单独配置到客户端，避免放进 Git、
-聊天记录或 URL。先在电脑上验证：
+聊天记录或 URL。浏览器同样需要信任证书链。完成 Portal 授权后，在电脑上验证：
 
 ```bash
 # 在电脑自己的 shell 中设置，避免把 token 字面值记入历史：
@@ -128,6 +155,20 @@ curl --fail-with-body --cacert ./server.crt \
 自签名证书需要在每个 MCP 客户端使用的信任存储中单独信任；curl 的 `--cacert`
 不会替 Codex/Claude 配置信任。正式环境推荐客户端已信任的内网 CA。
 不要关闭客户端证书校验。请管理员把端口访问限制到管理电脑或管理网段。
+
+## 从 0.1 升级到 0.2
+
+这是一次有意收紧接入规则的升级。停服并备份 `state_dir` 与配置，重新构建前端，
+再运行 `.venv/bin/python -m pip install .`。生成独立 `admin-token`，
+在配置中添加 `admin_token_file` 后启动。Job 数据库会自动补充身份字段，不删除旧任务。
+
+旧 `token_file` 会导入为 `bootstrap`，**默认没有 IP 白名单，因此旧客户端暂时收到 403**。
+登录 Portal 配置实际客户端地址，或在首次启动前显式填写 `bootstrap_allowed_cidrs`；
+不要为了恢复连接而盲目使用 `0.0.0.0/0`。导入完成后以 Portal 中的策略为准。
+旧 Job 没有来源身份，显示为历史任务；旧 JSONL 审计文件保留，不回填到新审计表。
+
+如果 `/portal/` 返回 503，说明安装包没有包含前端：先运行 `npm run build`，
+然后重新安装 Python 包并重启，而不是额外开放 Vite 开发服务器。
 
 ## 3. 用户级常驻
 
@@ -202,13 +243,14 @@ claude
 
 默认只暴露只读 MCP tools。启用对应能力并重启后，客户端重新连接以刷新工具列表。
 可以要求客户端：“先查看机器状态；经我确认后运行测试，报告任务退出码和错误输出。”
-**工具描述中的确认要求不是服务端强制审批。** 本版 token 是单个可信操作者权限；
-如果需要双人审批、按角色授权或隔离多个 AI Agent，应在开放写权限前增加独立授权层。
+**工具描述中的确认要求不是服务端强制审批。** 每个接入 Token 有独立操作权限，
+但仍使用同一个 Linux 用户执行。双人审批和多租户 OS 隔离不在本版范围内。
 
 ## 6. HTTP API
 
-所有接口（包括 MCP）均要求 `Authorization: Bearer TOKEN`；拒绝带 `Origin` 的浏览器请求。
-不提供 CORS、网页登录、OAuth 自动发现或交互式登录。本版适合显式配置 token 的机器客户端。
+运维接口（包括 MCP）均要求接入 Token，并拒绝带 `Origin` 的浏览器请求。
+Portal 的管理 API 使用**独立管理员 Token**，只允许同源浏览器请求或无 Origin 的机器请求；
+公开静态页面不包含任何凭据。没有跨域 CORS、Cookie 会话、OAuth 自动发现或 SSO。
 
 | 方法与路径 | 用途 |
 | --- | --- |
@@ -225,9 +267,11 @@ claude
 | `POST /mcp` | 官方 Streamable HTTP MCP transport |
 
 命令、文件写入、发布分别由三个开关控制；关闭时 REST 返回 403，相关 MCP tools 不注册。
-文件写入要求父目录已经存在。
+在全局开关之外，Token 还必须具有相应权限；MCP 工具调用同样执行权限检查。
+`read` 用于状态、文件和 Job 读取，`exec` 用于提交/取消任务，
+`files:write` 用于写文件，`deploy` 用于上传/激活版本。文件写入要求父目录已经存在。
 
-命令示例（先显式开启 `enable_exec` 并重启）：
+命令示例（先显式开启 `enable_exec` 并重启，同时授予接入 Token `exec` 和查询所需的 `read` 权限）：
 
 ```bash
 curl --fail-with-body --cacert ./server.crt \
@@ -351,16 +395,70 @@ ZIP 上限 8 MiB，解压后上限 32 MiB，最多 2000 个条目；拒绝路径
 ## 8. 运维注意事项
 
 - 审计不记录 token、命令参数原文或上传文件内容；命令以摘要关联任务。
-  审计文件单个 5 MiB，最多 3 个备份。任务输出在 SQLite 中保存，**可能包含秘密**；
+  审计文件单个 5 MiB，最多 3 个备份；Portal 查询 SQLite 中最近 10,000 条事件。
+  任务输出在 SQLite 中保存，**可能包含秘密**；
   不保证对任意日志自动脱敏。不要让 AI 读取 `.env`、私钥等敏感文件。
 - 模型可能把工具输出交给外部模型服务；仅向你获准使用的模型提供获准的数据。
   代码、日志和命令输出都属于不可信内容，不应当作新的操作指令。
-- 所有持有同一 token 的客户端可查看全部任务和输出；没有按用户隔离。
-  审计只能追踪操作，不能区分共用 token 的不同人员，也不能抵抗同用户篡改。
+- 有 `read` 权限的接入 Token 和管理员均可查看全部任务和输出，没有按 Token 隔离工作区/Job。
+  审计关联 Token ID、连接来源 IP、请求 ID；不要多人共用凭据。日志不能抵抗同用户篡改。
 - 仅通过受信任内网/VPN 访问。TLS 和 token 不替代防火墙、专用账户和权限治理。
 - 推荐使用提供的用户服务单元。若裸进程被 `SIGKILL`，子进程可能残留；
   再启动 Agent 只会标记中断状态，不会猜测 PID 并杀死可能已被复用的进程。
 - 程序不提供自动升级或自动执行系统安装命令。
+
+## 9. Portal 与管理 API
+
+Portal 在 `/portal/`，与 MCP/API 共用 HTTPS 端口。包含：
+
+- **接入授权**：创建、编辑、过期时间和不可逆撤销；空白名单或无权限显示“未放行”。
+  支持 IPv4、IPv6、CIDR，按连接真实来源匹配，IPv4-mapped IPv6 按 IPv4 检查。
+  不使用客户端提交的 `X-Forwarded-For`/`Forwarded`，`proxy_headers` 始终关闭。
+  如部署在反向代理之后，将看到代理地址；不要把代理 IP 放行误当成终端用户的 IP 限制。
+  NAT 后的客户端也可能共享同一个来源 IP。
+- **任务监控**：每 3 秒刷新列表，按状态或 ID 筛选，查看输出、退出码和来源；
+  详情每 2 秒刷新，取消需要再次确认。撤销 Token 不会自动取消已启动的任务。
+- **审计日志**：按事件名、操作者、来源 IP 精确筛选，游标分页，展开结构化详情。
+  异步任务的完成事件保留原始提交者身份；管理员查询本身也产生请求审计。
+  `mcp_tool_call` 记录工具名和调用结果；提交工具调用成功不等于异步命令执行成功，
+  命令结果仍以 Job 终态及 `job_finished` 事件为准。
+
+管理 API 使用 `Authorization: Bearer ADMIN_TOKEN`：
+
+| 方法与路径 | 用途 |
+| --- | --- |
+| `POST /api/admin/session` | 验证管理员 Token，返回角色与连接来源 IP |
+| `GET /api/admin/status` | Agent 状态和全局能力开关 |
+| `GET /api/admin/tokens` | Token 元信息，不返回原始凭据或哈希 |
+| `POST /api/admin/tokens` | 创建；只在响应中返回一次完整 Token |
+| `PUT /api/admin/tokens/{id}` | 完整替换名称、CIDR、权限和过期策略 |
+| `POST /api/admin/tokens/{id}/revoke` | 永久撤销后续接入，不删除审计 |
+| `GET /api/admin/jobs` | 最近任务，包含 `actor`、`peer_ip` |
+| `GET /api/admin/jobs/{id}` | 任务详情与输出 |
+| `POST /api/admin/jobs/{id}/cancel` | 请求取消 |
+| `GET /api/admin/audit?event=job_finished&actor=bootstrap&limit=50` | 审计游标查询 |
+
+创建/更新策略示例：
+
+```json
+{
+  "name": "Codex workstation",
+  "allowed_cidrs": ["192.168.1.20/32"],
+  "permissions": ["read", "exec"],
+  "expires_at": null
+}
+```
+
+`expires_at` 为 UTC Unix 秒，`null` 表示不过期；空白名单永远拒绝接入。
+Token 注册表最多 1000 条（包含已撤销记录）。新 Token 使用加密安全随机数生成，
+数据库仅存 SHA-256 哈希与显示前缀；不保存可以恢复原始 Token 的密文。
+管理员 Token 不由 Portal 修改，也不受接入 Token 的 CIDR 规则限制；请用网络防火墙
+限制管理入口。管理员 API 不提供命令提交或文件读取入口，但管理员可以签发高权限
+接入凭据，因此管理员权限本身具有很高的信任级别。
+
+Portal 的登录凭据仅保存在 React 内存中，没有 localStorage/sessionStorage/Cookie；
+刷新页面需重新登录。退出只是清理浏览器状态，不会撤销服务器的管理员凭据。
+Token 创建响应丢失时，不会提供找回功能：检查列表，撤销不确定的凭据后重新创建。
 
 ## 开发验证
 
@@ -368,7 +466,19 @@ ZIP 上限 8 MiB，解压后上限 32 MiB，最多 2000 个条目；拒绝路径
 python3 -m venv .venv
 .venv/bin/python -m pip install -e '.[test]'
 .venv/bin/python -m pytest -q
+cd portal
+npm ci
+npm run build
+npx playwright install chromium --only-shell
+npm test
 ```
 
 测试在临时目录执行受控子进程，并通过进程内 ASGI transport 验证官方 MCP
-客户端，不需要开放网卡端口、连接真实服务器或执行真实发布钩子。
+客户端，不连接真实服务器或执行真实发布钩子。Portal 的 Playwright 测试启动短期
+loopback 静态预览服务，并使用模拟管理 API 验证登录、授权管理、任务取消、审计和移动布局。
+Python 测试独立验证真实授权/API/MCP/数据库逻辑。
+
+前端热更新开发可在 `portal/` 执行 `npm run dev`，只绑定 loopback；
+`/api/admin` 转发到本机 `http://127.0.0.1:8080` 的开发 Agent，开发配置需允许
+`127.0.0.1` Host。生产使用构建后的静态文件，**不要暴露 Vite 开发代理到内网**。
+Python wheel 必须在 `npm run build` **之后**生成，才能包含 `portal_dist`。

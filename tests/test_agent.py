@@ -1,5 +1,6 @@
 import asyncio
 import base64
+from functools import partial
 import io
 import json
 import os
@@ -14,22 +15,25 @@ import httpx
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 import pytest
-from starlette.testclient import TestClient
+from starlette.testclient import TestClient as StarletteTestClient
 
 from lan_agent.core import Agent, AgentError, AppProfile, Command, OUTPUT_LIMIT, Settings
 from lan_agent.server import BODY_LIMIT, create_app, main
 
 
 TOKEN = "test-token-not-for-real-deployments-123456"
+ADMIN_TOKEN = "test-admin-not-for-real-deployments-789012"
 AUTH = {"Authorization": f"Bearer {TOKEN}"}
+TestClient = partial(StarletteTestClient, client=("127.0.0.1", 50000))
 
 
 def settings(tmp_path: Path, **overrides) -> Settings:
-    return Settings(
-        workspace=tmp_path / "workspace", state_dir=tmp_path / "state",
-        token_file=tmp_path / "token", allowed_hosts=["testserver"],
-        **overrides,
-    )
+    values = {
+        "workspace": tmp_path / "workspace", "state_dir": tmp_path / "state",
+        "token_file": tmp_path / "token", "allowed_hosts": ["testserver"],
+        "bootstrap_allowed_cidrs": ["127.0.0.1/32"],
+    }
+    return Settings.model_validate({**values, **overrides})
 
 
 def zip_payload(entries: dict[str, str]) -> str:
@@ -50,7 +54,7 @@ async def finish(agent: Agent, job: dict) -> dict:
 
 
 def test_auth_host_origin_and_tls(tmp_path):
-    app = create_app(settings(tmp_path), TOKEN)
+    app = create_app(settings(tmp_path), TOKEN, ADMIN_TOKEN)
     with TestClient(app) as client:
         assert client.get("/api/v1/status").status_code == 401
         assert client.post("/mcp", json={}).status_code == 401
@@ -68,16 +72,16 @@ def test_auth_host_origin_and_tls(tmp_path):
             "/api/v1/releases", headers=AUTH,
             json={"app": "demo", "version": "v1", "archive_base64": ""},
         ).status_code == 403
-    remote = create_app(settings(tmp_path / "remote", host="0.0.0.0"), TOKEN)
+    remote = create_app(settings(tmp_path / "remote", host="0.0.0.0"), TOKEN, ADMIN_TOKEN)
     with TestClient(remote) as client:
         assert client.get("/api/v1/status", headers=AUTH).status_code == 403
-    remote_tls = create_app(settings(tmp_path / "tls", host="0.0.0.0"), TOKEN)
+    remote_tls = create_app(settings(tmp_path / "tls", host="0.0.0.0"), TOKEN, ADMIN_TOKEN)
     with TestClient(remote_tls, base_url="https://testserver") as client:
         assert client.get("/api/v1/status", headers=AUTH).status_code == 200
 
 
 def test_http_validation_limits_and_file_roundtrip(tmp_path):
-    app = create_app(settings(tmp_path, enable_files_write=True), TOKEN)
+    app = create_app(settings(tmp_path, enable_files_write=True), TOKEN, ADMIN_TOKEN)
     with TestClient(app, headers=AUTH) as client:
         assert client.post("/api/v1/jobs", content="{").status_code == 422
         assert client.post("/api/v1/jobs", json=[]).status_code == 400
@@ -161,7 +165,10 @@ async def test_job_restart_marks_interrupted_and_preserves_results(tmp_path):
     await finish(agent, job)
     await agent.close()
     db = sqlite3.connect(tmp_path / "state" / "jobs.sqlite3")
-    db.execute("INSERT INTO jobs VALUES ('interrupted-test', ?, 'running', NULL, ?, 0, NULL)", (time.time(), b""))
+    db.execute(
+        "INSERT INTO jobs(id,created,status,output,truncated) VALUES ('interrupted-test',?,'running',?,0)",
+        (time.time(), b""),
+    )
     db.commit()
     db.close()
     restarted = Agent(cfg)
@@ -262,11 +269,12 @@ async def test_disconnected_caller_does_not_cancel_deployment(tmp_path):
 
 
 async def test_official_mcp_client_and_http_share_jobs(tmp_path):
-    app = create_app(settings(tmp_path, enable_exec=True), TOKEN)
+    app = create_app(settings(tmp_path, enable_exec=True), TOKEN, ADMIN_TOKEN)
     starlette = app.app.app
     async with starlette.router.lifespan_context(starlette):
         async with httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app), base_url="http://testserver", headers=AUTH
+            transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 50000)),
+            base_url="http://testserver", headers=AUTH
         ) as client:
             async with streamable_http_client("http://testserver/mcp", http_client=client) as streams:
                 async with ClientSession(streams[0], streams[1]) as session:
@@ -290,7 +298,7 @@ async def test_official_mcp_client_and_http_share_jobs(tmp_path):
 
 
 def test_read_only_mcp_omits_mutating_tools(tmp_path):
-    with TestClient(create_app(settings(tmp_path), TOKEN), headers={
+    with TestClient(create_app(settings(tmp_path), TOKEN, ADMIN_TOKEN), headers={
         **AUTH, "Accept": "application/json, text/event-stream",
     }) as client:
         response = client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}})
@@ -331,9 +339,13 @@ def test_cli_requires_tls_and_private_token_then_starts_single_worker(tmp_path, 
     token = tmp_path / "token"
     token.write_text(TOKEN)
     token.chmod(0o600)
+    admin = tmp_path / "admin-token"
+    admin.write_text(ADMIN_TOKEN)
+    admin.chmod(0o600)
     base = (
         f'workspace = "{tmp_path}/workspace"\nstate_dir = "{tmp_path}/state"\n'
         f'token_file = "{token}"\nhost = "0.0.0.0"\nallowed_hosts = ["testserver"]\n'
+        f'admin_token_file = "{admin}"\nbootstrap_allowed_cidrs = ["127.0.0.1/32"]\n'
     )
     config.write_text(base)
     monkeypatch.setattr(sys, "argv", ["lan-agent", "--config", str(config)])
