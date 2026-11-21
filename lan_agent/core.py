@@ -191,6 +191,7 @@ class Agent:
     def status(self) -> dict[str, object]:
         disk = shutil.disk_usage(self.root)
         return {
+            "pid": os.getpid(),
             "uid": os.getuid(),
             "load_average": list(os.getloadavg()),
             "disk_free_bytes": disk.free,

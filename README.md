@@ -40,6 +40,28 @@ Linux 用户的全部权限。工作区限制只约束文件 API 和命令起始
 任务查询日志、运行诊断程序和用户权限下的测试。系统级操作需管理员另行授权。
 不要为 Agent 配置通用免密 sudo。
 
+## 网络隔离服务器：完整离线包
+
+Ubuntu 22.04 / x86_64 / glibc 2.35 可使用发布页的
+`lan-ops-agent-0.2.1-ubuntu22.04-x86_64.tar.gz`，同时下载同名 `.sha256` 校验文件。
+包内自带 Python 3.12.16、全部应用依赖、构建后的 Portal 和启动/停止命令；
+目标服务器不需要安装 Python、venv、Node.js 或访问包仓库。
+
+```bash
+sha256sum -c lan-ops-agent-0.2.1-ubuntu22.04-x86_64.tar.gz.sha256
+tar -xzf lan-ops-agent-0.2.1-ubuntu22.04-x86_64.tar.gz
+cd lan-ops-agent-0.2.1-ubuntu22.04-x86_64
+./install.sh --server-name 192.168.1.100 --port 8080
+~/lan-ops-agent/start.sh
+~/lan-ops-agent/status.sh
+~/lan-ops-agent/stop.sh
+```
+
+替换示例 IP，使用普通用户执行。首次安装只在目标机生成证书与随机凭据，
+不会自动开启命令执行或放行空 IP 白名单。完整说明见
+[离线安装与生命周期命令](offline/OFFLINE_README.md)。
+后台运行不保证开机启动或退出登录后常驻；需要这些能力时仍需用户服务托管。
+
 ## 1. 安装
 
 需要 Linux、Python 3.11+、可用的 Python venv。**源码构建**还需要 Node.js 22.12+
@@ -482,3 +504,20 @@ Python 测试独立验证真实授权/API/MCP/数据库逻辑。
 `/api/admin` 转发到本机 `http://127.0.0.1:8080` 的开发 Agent，开发配置需允许
 `127.0.0.1` Host。生产使用构建后的静态文件，**不要暴露 Vite 开发代理到内网**。
 Python wheel 必须在 `npm run build` **之后**生成，才能包含 `portal_dist`。
+
+### 在联网机器构建完整离线包
+
+```bash
+.venv/bin/python -m pip install -e '.[offline]'
+.venv/bin/python offline/build.py --output /绝对路径/offline-dist --cache /绝对路径/offline-cache
+```
+
+构建机需要 Linux x86_64、Python 3.12+ 和 Node/npm。构建过程固定并校验
+Python Build Standalone 的下载哈希，仅选择兼容 glibc 2.35 的二进制 wheel，
+生成所有依赖的版本/哈希清单，预安装到可迁移的独立 Python 中，保留第三方许可证。
+源码提交与是否存在未提交变更记录于 `BUILD_INFO.json`。
+
+`offline/smoke-test.sh` 可在一个普通用户、`--network none` 的 Ubuntu 22.04 Docker
+容器中运行，参数为容器内的离线包路径。它覆盖离线安装、HTTPS/API/MCP、
+重复启动、端口上进程身份校验、停止防误杀、含空格路径、安装目录迁移和文件完整性。
+构建/测试使用 Docker 不代表目标虚拟机需要 Docker。
