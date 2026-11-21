@@ -1,0 +1,17 @@
+[Unit]
+Description=User-scoped LAN operations agent
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=%h/lan-agent/.venv/bin/lan-agent --config %h/.config/lan-agent/config.toml
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=true
+KillMode=control-group
+# Allow bounded hooks and rollback to complete before forceful termination.
+TimeoutStopSec=1300
+
+[Install]
+WantedBy=default.target

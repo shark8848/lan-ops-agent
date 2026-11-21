@@ -1,0 +1,24 @@
+workspace = "~/lan-workspace"
+state_dir = "~/.local/state/lan-agent"
+token_file = "~/.config/lan-agent/token"
+
+# Replace with this VM's address, matching the certificate SAN.
+host = "0.0.0.0"
+port = 8080
+allowed_hosts = ["192.168.1.100"]
+tls_cert = "~/.config/lan-agent/server.crt"
+tls_key = "~/.config/lan-agent/server.key"
+
+# Start read-only. Enable only the capabilities you explicitly authorize.
+enable_exec = false
+enable_files_write = false
+enable_deploy = false
+max_jobs = 4
+
+# Hooks are fixed by the local administrator, never supplied by the client.
+# They run in STATE_DIR/apps/demo, which contains current and releases/.
+# [apps.demo]
+# restart = ["/usr/bin/systemctl", "--user", "restart", "demo.service"]
+# health = ["/usr/bin/curl", "--fail", "--silent", "--show-error", "--max-time", "10", "http://127.0.0.1:9000/health"]
+# stop = ["/usr/bin/systemctl", "--user", "stop", "demo.service"]
+# timeout = 60
