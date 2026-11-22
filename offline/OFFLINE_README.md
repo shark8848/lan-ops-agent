@@ -149,6 +149,107 @@ Agent 自身的 `audit.jsonl` 有滚动保留限制。
 0.1 的旧配置需要先增加独立 `admin_token_file`，详见项目 README 的迁移说明。
 同时运行两个实例会被 Agent 的状态目录锁拒绝。
 
+### 保持原安装路径和配置不变升级（推荐）
+
+可以继续使用原来的 `~/lan-ops-agent/start.sh`、`stop.sh` 和 `status.sh`。
+做法是**旁边准备新版，停机后切换回原路径**，不是覆盖正在使用的 Python 文件。
+`install.sh` 有意拒绝覆盖已有目录，不能直接把 `--prefix` 指向现有安装路径。
+
+以下示例从离线安装的 0.2.x 升级到 0.3.0，使用默认布局：
+
+- 安装目录：`~/lan-ops-agent`。
+- 配置、证书和 Token：`~/.config/lan-agent/`。
+- 任务、授权、审计、监控设置及发布数据：`~/.local/state/lan-agent/`。
+- 工作区：保留 `config.toml` 中原值，不改动工作区文件。
+
+先确认 `config.toml` 中的实际路径。**这些持久化目录必须位于安装目录之外**；
+如果工作区、配置、证书、应用文件或 `state_dir` 位于安装目录内，
+不要直接执行下面的整目录切换，应先制定保留这些自定义内容的迁移步骤。
+示例中的 `APP`、`CONFIG_DIR`、`STATE` 和 `BUNDLE` 请按实际情况修改。
+安装目录应为真实目录，不是软链接；为新版和数据备份预留足够空间。
+
+先下载、校验并解压 0.3.0 离线包到安装目录之外，再执行：
+
+```bash
+(
+set -eu
+umask 077
+cd "$HOME"
+APP="$HOME/lan-ops-agent"
+CONFIG_DIR="$HOME/.config/lan-agent"
+STATE="$HOME/.local/state/lan-agent"
+BUNDLE="$HOME/lan-ops-agent-0.3.0-ubuntu22.04-x86_64"
+STAMP="$(date +%Y%m%d-%H%M%S)"
+NEXT="${APP}.next-0.3.0"
+BACKUP="${APP}.backup-${STAMP}"
+DATA_BACKUP="${APP}.data-backup-${STAMP}"
+
+test -d "$APP"
+test ! -L "$APP"
+test -f "$CONFIG_DIR/config.toml"
+test -d "$STATE"
+test ! -e "$NEXT"
+test ! -e "$BACKUP"
+test ! -e "$DATA_BACKUP"
+
+# 只安装到临时目录，不启动，不修改已有配置、Token 或证书。
+"$BUNDLE/install.sh" --prefix "$NEXT" --reuse-config \
+  --config "$CONFIG_DIR/config.toml"
+
+# 必须成功停止后再备份 SQLite 和切换目录。
+"$APP/stop.sh" --timeout 1300
+mkdir -m 700 "$DATA_BACKUP"
+cp -a "$CONFIG_DIR" "$DATA_BACKUP/config"
+cp -a "$STATE" "$DATA_BACKUP/state"
+printf '旧程序备份：%s\n数据备份：%s\n' "$BACKUP" "$DATA_BACKUP"
+
+mv -T "$APP" "$BACKUP"
+if ! mv -T "$NEXT" "$APP"; then
+  mv -T "$BACKUP" "$APP"
+  echo "新版目录切换失败，已恢复旧目录；请检查后手动启动。" >&2
+  exit 1
+fi
+"$APP/start.sh"
+"$APP/status.sh"
+)
+```
+
+最终运行路径仍然是 `~/lan-ops-agent`，配置文件内容、工作区路径、端口、证书和
+Token 均不变；新的 `installation.json` 继续指向同一个配置文件。
+授权、任务和监控配置使用原来的状态数据库。旧程序及其 `logs/`、`run/`
+保留在 `.backup-时间戳` 目录，新程序创建自己的运行日志和 PID 文件。
+不要在未成功停止服务时复制 SQLite 数据作为备份。
+
+上述命令遇到错误就停止，不会继续启动。若备份失败，旧目录尚未切换，可排查后
+从原路径启动；若新版启动失败，检查 `~/lan-ops-agent/logs/agent.log`。
+先确认新实例已停止，再按下面方式恢复旧程序（替换真实备份路径）：
+
+```bash
+(
+set -eu
+cd "$HOME"
+APP="$HOME/lan-ops-agent"
+BACKUP="$HOME/lan-ops-agent.backup-替换为实际时间戳"
+FAILED="${APP}.failed-$(date +%Y%m%d-%H%M%S)"
+test -d "$BACKUP"
+test ! -e "$FAILED"
+"$APP/stop.sh" --timeout 1300
+mv -T "$APP" "$FAILED"
+mv -T "$BACKUP" "$APP"
+"$APP/start.sh"
+"$APP/status.sh"
+)
+```
+
+回退只切换程序，不自动覆盖当前配置或数据库，避免丢失升级后的操作记录。
+如果确实需要恢复数据快照，必须在所有实例停止后另行确认；这会丢失备份之后的变化。
+保留程序和数据备份，确认升级稳定后再按明确路径清理，不要删除整个状态目录。
+将来的版本若包含不兼容数据库迁移，应遵循该版本说明，不能假定都可直接回退。
+
+这些命令适用于通过离线包 `start.sh` 启动的实例。如果现有实例由 systemd 或其他
+托管器运行，应先停止对应服务并确保切换期间不会自动重启，再使用原托管器启动；
+不要混用托管服务与 `start.sh`。程序路径保持不变时通常无需修改托管器的启动路径。
+
 ## 包的完整性与许可证
 
 外部 `.sha256` 用于传输校验；请从你信任的 GitHub 发布页获取，不要把它当作数字签名。
