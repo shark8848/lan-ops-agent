@@ -12,9 +12,9 @@
 把 `.tar.gz` 和同名 `.sha256` 文件一起传到虚拟机。先校验：
 
 ```bash
-sha256sum -c lan-ops-agent-0.2.1-ubuntu22.04-x86_64.tar.gz.sha256
-tar -xzf lan-ops-agent-0.2.1-ubuntu22.04-x86_64.tar.gz
-cd lan-ops-agent-0.2.1-ubuntu22.04-x86_64
+sha256sum -c lan-ops-agent-0.3.0-ubuntu22.04-x86_64.tar.gz.sha256
+tar -xzf lan-ops-agent-0.3.0-ubuntu22.04-x86_64.tar.gz
+cd lan-ops-agent-0.3.0-ubuntu22.04-x86_64
 ./install.sh --server-name 192.168.1.100 --port 8080
 ```
 
@@ -114,6 +114,19 @@ Token 仍需有效且具备操作权限。空白名单拒绝全部来源。
 管理凭据，只能向可信客户端开放此能力。
 
 ## 4. 日志与升级
+
+0.3.0 增加 **Portal → 资源监控**：CPU、内存、磁盘容量、网卡流量和可选的 Docker
+容器监控。新增的 `psutil` 等依赖已在包中，目标机无需安装软件。
+点击“配置采集项”可统一选择采集内容、2–60 秒周期、磁盘路径和网络接口；
+设置持久化到服务器并即时生效。默认每 5 秒采集 CPU/内存、`/` 容量和全部网卡，
+Docker 默认关闭。CPU/网络速率需两次采样，CPU/内存趋势保留最近 60 次，重启后清空。
+
+Docker 仅访问本机 Unix socket，默认 `/var/run/docker.sock`；无权限时显示错误，
+不自动提权。Rootless Docker 可在 `config.toml` 设置
+`docker_socket = "/run/user/你的UID/docker.sock"` 并重启。
+即使只读调用，赋予 Docker socket 权限本身仍有高权限风险。
+虚拟机内监控的是该虚拟机，不是物理宿主机；不提供阈值告警或长期历史。
+详细指标定义和限制见包内项目 `README.md` 的“资源监控”章节。
 
 ```bash
 tail -n 100 ~/lan-ops-agent/logs/agent.log
