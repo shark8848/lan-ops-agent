@@ -159,6 +159,23 @@ summary { color: var(--green); cursor: pointer; white-space: nowrap; font-size: 
 .login-hint { border-top: 1px solid #e5ece6; margin-top: 35px; padding-top: 23px; }
 .login-hint strong { color: #799180; font-size: 11px; font-weight: 500; }
 .login-hint p { font-size: 10px; color: #a0ada3; line-height: 1.8; margin: 10px 0 28px; }
+.monitor-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 20px; }
+.monitor-wide { grid-column: 1 / -1; }
+.monitor-card { min-width: 0; }
+.monitor-toolbar { padding: 20px 24px; display: flex; justify-content: space-between; align-items: center; gap: 15px; }
+.monitor-toolbar p { font-size: 11px; margin: 8px 0 0; }
+.monitor-scope { font-size: 11px; margin: 16px 0; }
+.monitor-value { font-size: 36px; color: #17634c; padding: 20px 24px 10px; }
+.monitor-value span { display: block; font-size: 12px; margin-top: 9px; color: #879a8d; }
+.monitor-facts { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 14px 24px; color: #768a7e; font-size: 11px; }
+.monitor-trend { width: calc(100% - 48px); margin: 10px 24px 20px; height: 80px; overflow: visible; }
+.monitor-trend polyline { fill: none; stroke: #238669; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.monitor-trend .trend-grid { fill: none; stroke: #eaf1eb; stroke-width: 1; }
+.monitor-card progress { width: 85px; height: 7px; accent-color: #248768; }
+@media (max-width: 800px) {
+  .monitor-grid { grid-template-columns: minmax(0, 1fr); }
+  .monitor-toolbar { align-items: flex-start; flex-direction: column; padding: 16px; }
+}
 @media (min-width: 1650px) { .content { padding-top: 50px; } }
 @media (max-width: 1150px) {
   .sidebar { width: 196px; padding: 28px 15px 18px; }

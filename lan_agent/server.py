@@ -25,6 +25,7 @@ import uvicorn
 
 from .access import AccessManager, Principal, TokenPolicy
 from .core import Agent, AgentError, Command, Settings, audit_context
+from .monitoring import Monitor, MonitorConfig
 
 
 BODY_LIMIT = 12 * 1024 * 1024
@@ -200,7 +201,7 @@ def endpoint(
                 if not isinstance(payload, dict):
                     raise AgentError("JSON body must be an object")
             values = model.model_validate({**payload, **request.path_params})
-            result = operation(values) if model in (Command, TokenPolicy, PolicyUpdate) else operation(**values.model_dump())
+            result = operation(values) if model in (Command, TokenPolicy, PolicyUpdate, MonitorConfig) else operation(**values.model_dump())
             if inspect.isawaitable(result):
                 result = await result
             return JSONResponse(result, status_code=202 if model is Command else 200)
@@ -241,6 +242,7 @@ def authorize_tool(ctx: Context, permission: str, agent: Agent, tool: str):
 def create_app(settings: Settings, token: str, admin_token: str) -> ASGIApp:
     agent = Agent(settings)
     access = AccessManager(agent, token, admin_token)
+    monitor = Monitor(agent)
     mcp = FastMCP(
         "LAN Operations",
         instructions=(
@@ -330,10 +332,14 @@ def create_app(settings: Settings, token: str, admin_token: str) -> ASGIApp:
         try:
             agent.open_database()
             access.initialize()
+            monitor.start()
             async with mcp.session_manager.run():
                 yield
         finally:
-            await agent.close()
+            try:
+                await monitor.close()
+            finally:
+                await agent.close()
 
     def admin_session() -> dict[str, object]:
         agent.audit("admin_login")
@@ -355,6 +361,8 @@ def create_app(settings: Settings, token: str, admin_token: str) -> ASGIApp:
         Route("/", portal_redirect, methods=["GET"]),
         Route("/api/admin/session", endpoint(Input, admin_session), methods=["POST"]),
         Route("/api/admin/status", endpoint(Input, agent.status), methods=["GET"]),
+        Route("/api/admin/monitoring", endpoint(Input, monitor.snapshot), methods=["GET"]),
+        Route("/api/admin/monitoring/config", endpoint(MonitorConfig, monitor.update), methods=["PUT"]),
         Route("/api/admin/tokens", endpoint(Input, access.list_tokens), methods=["GET"]),
         Route("/api/admin/tokens", endpoint(TokenPolicy, access.create_token), methods=["POST"]),
         Route("/api/admin/tokens/{token_id}", endpoint(PolicyUpdate, update_policy), methods=["PUT"]),

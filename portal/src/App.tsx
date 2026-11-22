@@ -9,6 +9,7 @@ import {
   tokensSchema, tokenState, updatedSchema,
 } from './api';
 import type { AccessToken, AgentStatus, AuditPage, Job, Permission, TokenPolicy } from './api';
+import Monitoring from './Monitoring';
 
 type Call = <T>(path: string, schema: z.ZodType<T>, init?: RequestInit) => Promise<T>;
 const ApiContext = createContext<Call | null>(null);
@@ -123,7 +124,7 @@ function Login({ message, onLogin }: { message: string; onLogin: (token: string,
         <p className="story-text">为内网 Agent 提供清晰、可追溯的运维入口。<br />授权、任务与审计，在同一个控制台完成。</p>
         <div className="story-tags"><span>HTTPS</span><span>MCP</span><span>USER-SCOPED</span></div>
       </div>
-      <p className="story-footer">LAN Operations Agent <span>Management Portal / 0.2</span></p>
+      <p className="story-footer">LAN Operations Agent <span>Management Portal / 0.3</span></p>
     </section>
     <section className="login-panel"><form onSubmit={(event) => void submit(event)}>
       <span className="section-number">01 / ADMIN ACCESS</span>
@@ -138,8 +139,9 @@ function Login({ message, onLogin }: { message: string; onLogin: (token: string,
   </main>;
 }
 
-type Page = 'tokens' | 'jobs' | 'audit';
+type Page = 'monitoring' | 'tokens' | 'jobs' | 'audit';
 const pages: Record<Page, { title: string; subtitle: string; icon: string }> = {
+  monitoring: { title: '资源监控', subtitle: '集中查看 Agent 所在系统的资源状态，按需选择采集内容。', icon: '◉' },
   tokens: { title: '接入授权', subtitle: '为每个客户端分配独立凭据，明确它可以从哪里接入、执行什么。', icon: '◇' },
   jobs: { title: '任务监控', subtitle: '跟踪任务状态、查看输出，并在必要时停止执行。', icon: '▤' },
   audit: { title: '审计日志', subtitle: '沿着操作记录回溯授权变更、客户端请求与任务执行。', icon: '◷' },
@@ -165,7 +167,7 @@ function Portal({ peer, logout }: { peer: string; logout: () => void }) {
       </button>)}</nav>
       <div className="sidebar-bottom"><div className="guard-symbol">⌁</div><strong>最小权限，明确边界</strong>
         <p>空 IP 白名单默认拒绝接入。<br />Token 权限不替代操作系统隔离。</p>
-        <span className="version">AGENT PORTAL · V0.2</span>
+        <span className="version">AGENT PORTAL · V0.3</span>
       </div>
     </aside>
     <div className="main-area">
@@ -182,13 +184,14 @@ function Portal({ peer, logout }: { peer: string; logout: () => void }) {
           <div className="host-label"><span>当前管理连接</span><code>{peer}</code></div>
         </div>
         {status.error && <Notice>{status.error} · 页面数据可能已过期</Notice>}
-        <section className="metrics" aria-label="Agent 概览">
+        {page !== 'monitoring' && <section className="metrics" aria-label="Agent 概览">
           <Metric label="已授权 Token" value={tokens.error ? '—' : allowed} note={tokens.error ? '获取失败' : `${tokens.data?.length ?? '—'} 个接入凭据`} />
           <Metric label="正在执行" value={jobs.error ? '—' : running} note="每 3 秒刷新任务状态" />
           <Metric label="异常任务" value={jobs.error ? '—' : failed} note="最近保留的任务记录" warning={Boolean(failed)} />
           <Metric label="可用磁盘" value={status.data ? `${(status.data.disk_free_bytes / 1024 ** 3).toFixed(1)} GB` : undefined}
             note={status.data ? `UID ${status.data.uid} · 用户级 Agent` : '等待服务器响应'} />
-        </section>
+        </section>}
+        {page === 'monitoring' && <Monitoring api={api} />}
         {page === 'tokens' && <TokensPanel data={tokens.data} error={tokens.error} refresh={tokens.refresh} peer={peer} status={status.data} />}
         {page === 'jobs' && <JobsPanel data={jobs.data} error={jobs.error} refresh={jobs.refresh} />}
         {page === 'audit' && <AuditPanel />}

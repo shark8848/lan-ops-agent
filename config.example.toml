@@ -19,6 +19,10 @@ enable_files_write = false
 enable_deploy = false
 max_jobs = 4
 
+# Read-only Docker monitoring is opt-in in Portal. Rootless Docker may use
+# /run/user/YOUR_UID/docker.sock instead. Never expose a Docker TCP endpoint.
+docker_socket = "/var/run/docker.sock"
+
 # Hooks are fixed by the local administrator, never supplied by the client.
 # They run in STATE_DIR/apps/demo, which contains current and releases/.
 # [apps.demo]

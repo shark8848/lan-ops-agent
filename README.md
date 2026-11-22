@@ -43,14 +43,14 @@ Linux 用户的全部权限。工作区限制只约束文件 API 和命令起始
 ## 网络隔离服务器：完整离线包
 
 Ubuntu 22.04 / x86_64 / glibc 2.35 可使用发布页的
-`lan-ops-agent-0.2.1-ubuntu22.04-x86_64.tar.gz`，同时下载同名 `.sha256` 校验文件。
+`lan-ops-agent-0.3.0-ubuntu22.04-x86_64.tar.gz`，同时下载同名 `.sha256` 校验文件。
 包内自带 Python 3.12.16、全部应用依赖、构建后的 Portal 和启动/停止命令；
 目标服务器不需要安装 Python、venv、Node.js 或访问包仓库。
 
 ```bash
-sha256sum -c lan-ops-agent-0.2.1-ubuntu22.04-x86_64.tar.gz.sha256
-tar -xzf lan-ops-agent-0.2.1-ubuntu22.04-x86_64.tar.gz
-cd lan-ops-agent-0.2.1-ubuntu22.04-x86_64
+sha256sum -c lan-ops-agent-0.3.0-ubuntu22.04-x86_64.tar.gz.sha256
+tar -xzf lan-ops-agent-0.3.0-ubuntu22.04-x86_64.tar.gz
+cd lan-ops-agent-0.3.0-ubuntu22.04-x86_64
 ./install.sh --server-name 192.168.1.100 --port 8080
 ~/lan-ops-agent/start.sh
 ~/lan-ops-agent/status.sh
@@ -503,6 +503,83 @@ Token 注册表最多 1000 条（包含已撤销记录）。新 Token 使用加�
 Portal 的登录凭据仅保存在 React 内存中，没有 localStorage/sessionStorage/Cookie；
 刷新页面需重新登录。退出只是清理浏览器状态，不会撤销服务器的管理员凭据。
 Token 创建响应丢失时，不会提供找回功能：检查列表，撤销不确定的凭据后重新创建。
+
+## 10. 资源监控（0.3.0）
+
+进入 **Portal → 资源监控 → 配置采集项**，管理员可以统一设置采集内容、
+采集周期（2–60 秒）、磁盘路径和网络接口。配置保存到现有 SQLite 数据库，
+对所有管理页面生效，重启保留；不是浏览器本地的显示偏好。
+默认启用 CPU、内存、根目录磁盘容量和全部网卡，周期 5 秒，Docker 默认关闭。
+关闭的模块不执行其采集逻辑，全部取消则暂停监控采集；
+原有 `/status` 基础健康信息不受这些采集开关控制。
+
+| 模块 | 指标与语义 |
+| --- | --- |
+| CPU | 所有逻辑 CPU 汇总使用率（0–100%）、逻辑 CPU 数和 1/5/15 分钟负载；不重复计算 guest 时间 |
+| 内存 | 总量、可用量、使用率（基于 available）、Swap 使用情况 |
+| 磁盘 | 指定绝对路径所在文件系统的总量、已用、可用、使用率；不是块设备 I/O |
+| 网络 | 每接口接收/发送速率（字节/秒）、累计字节、UP/DOWN、累计错误和丢包 |
+| Docker | Engine 版本、容器总数/运行数、容器名称/镜像/状态，以及运行容器 CPU 与内存用量/限制 |
+
+磁盘路径每行一个，最多 16 个，留空不采集任何路径；同一文件系统的不同目录
+会显示相同容量，不要相加。建议只选择本机磁盘，避免不可用的 NFS/FUSE 等挂载
+阻塞系统文件调用。网络接口每行一个，最多 32 个，留空选择全部接口（包括 lo
+及虚拟网卡）；网络吞吐不跨接口累加，避免 bridge/veth 重复计数。
+不存在或无权访问的路径、接口会在对应行显示错误，不用 0 伪装成正常数据。
+
+CPU 和网络速率采用两次采样差值，首个样本、接口重置或配置修改后先显示 `—`
+或“等待采样”。计时使用单调时钟，采样延迟不会当成固定周期计算速率。
+采集在服务端后台运行，浏览器每 2 秒读取缓存，多个页面不会重复触发采集。
+CPU/内存趋势仅保留内存中最近 60 次样本，重启或修改配置后清空；
+本版不提供长期时序数据库、历史导出或阈值告警。
+页面显示采样时间、数据过期和采集错误，错误/恢复及配置修改写入审计。
+
+**监控对象是 Agent 所在的 Linux 系统**：在虚拟机内只能看到该虚拟机，
+不能穿透虚拟化获取物理宿主机资源。在容器里运行时，`/proc` 和文件系统
+命名空间可能混合展示宿主机/容器视图，指标不等于 cgroup 配额。
+需要真实虚拟机资源时应按离线包方式直接部署在虚拟机上。
+
+#### Docker 只读采集
+
+Docker 采集直接使用本机 Unix socket 的只读 GET API，不依赖 Docker CLI、
+不执行容器命令，不启动/停止 Docker 或容器。默认 socket：
+
+```toml
+docker_socket = "/var/run/docker.sock"
+```
+
+Rootless Docker 可以在 Agent 的 `config.toml` 中改为
+`/run/user/你的UID/docker.sock`，修改这个本地配置后重启 Agent，再在 Portal 启用 Docker。
+不读取 `DOCKER_HOST`/CLI context，不支持远程 TCP Docker endpoint。
+未安装 Docker、socket 不存在或无权限时显示明确的采集错误，其他模块继续采集。
+**docker 组通常等同于 root 能力**；不要仅为监控盲目加入组或修改 socket 权限，
+本项目不会自动提权。
+
+最多展示 20 个容器（优先运行中的容器），总数仍包含全部容器；
+每次 Docker 采集上限 8 秒，同时最多 4 个 stats 请求，每请求超时 2 秒。
+运行容器采集失败单独显示错误，整体超时则该轮 Docker 显示错误。
+Docker CPU 使用率按单核 100% 计算，可能超过 100%；内存用量按 Linux stats
+扣除 inactive file cache。停止容器不显示 CPU/内存，不读取其环境变量、日志或秘密。
+Docker 较慢时实际采样周期可能长于配置值，不会叠加启动多个采集循环。
+
+#### 监控 API 与升级
+
+- `GET /api/admin/monitoring`：统一配置、最新样本、CPU/内存趋势与过期标记。
+- `PUT /api/admin/monitoring/config`：完整替换管理员采集配置，例如：
+
+```json
+{
+  "enabled": ["cpu", "memory", "disks", "network"],
+  "interval_seconds": 5,
+  "disk_paths": ["/", "/home"],
+  "interfaces": ["eth0"]
+}
+```
+
+只接受管理员 Token，同源规则与现有 Portal 相同，不向普通接入 Token/MCP 暴露
+这些新的主机资源详情或配置能力。0.2.x 升级无需替换旧凭据，先停止旧实例，
+用新版离线包安装到新目录并指定 `--reuse-config`，即可保留 Token、IP 规则、
+工作区和任务数据；首次运行自动创建监控配置表。
 
 ## 开发验证
 

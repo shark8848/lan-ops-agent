@@ -57,6 +57,7 @@ class Settings(BaseModel):
     enable_files_write: bool = False
     enable_deploy: bool = False
     max_jobs: int = Field(default=4, ge=1, le=16)
+    docker_socket: Path = Path("/var/run/docker.sock")
     apps: dict[str, AppProfile] = Field(default_factory=dict)
 
     @field_validator("bootstrap_allowed_cidrs")

@@ -2,7 +2,7 @@
 set -eu
 ARCHIVE="$1"
 tar -xzf "$ARCHIVE" -C "$HOME"
-BUNDLE="$HOME/lan-ops-agent-0.2.1-ubuntu22.04-x86_64"
+BUNDLE="$HOME/$(basename "$ARCHIVE" .tar.gz)"
 PREFIX="$HOME/agent install"
 "$BUNDLE/install.sh" --prefix "$PREFIX" --server-name 127.0.0.1 --bind 127.0.0.1 --port 18080
 if "$PREFIX/status.sh"; then
@@ -36,6 +36,7 @@ import asyncio
 import json
 from pathlib import Path
 import ssl
+import time
 
 import httpx
 from mcp import ClientSession
@@ -56,6 +57,17 @@ with httpx.Client(base_url=url, verify=context) as client:
     assert response.status_code == 200
     token = response.json()["token"]
     assert client.get("/api/v1/status", headers={"Authorization": f"Bearer {token}"}).status_code == 200
+    desired = {"enabled": ["memory", "docker"], "interval_seconds": 2, "disk_paths": ["/"], "interfaces": []}
+    assert client.put("/api/admin/monitoring/config", headers={"Authorization": f"Bearer {admin}"}, json=desired).status_code == 200
+    for _ in range(100):
+        monitoring = client.get("/api/admin/monitoring", headers={"Authorization": f"Bearer {admin}"}).json()
+        if monitoring["sample"]:
+            break
+        time.sleep(.05)
+    assert monitoring["sample"]["memory"]["data"]["total"] > 0
+    assert monitoring["sample"]["cpu"]["status"] == "disabled"
+    assert monitoring["sample"]["docker"]["status"] == "error"
+    assert client.get("/api/admin/monitoring", headers={"Authorization": f"Bearer {token}"}).status_code == 401
 
 async def mcp_check():
     async with httpx.AsyncClient(verify=context, headers={"Authorization": f"Bearer {token}"}) as client:
@@ -98,6 +110,24 @@ PREFIX="$HOME/agent relocated"
 "$PREFIX/start.sh"
 "$PREFIX/status.sh"
 "$PREFIX/stop.sh"
+"$BUNDLE/install.sh" --prefix "$HOME/agent upgraded" --reuse-config
+"$HOME/agent upgraded/start.sh"
+"$HOME/agent upgraded/python/bin/python3" -I - <<'PY'
+from pathlib import Path
+import ssl
+import httpx
+
+config = Path.home() / ".config/lan-agent"
+context = ssl.create_default_context(cafile=str(config / "server.crt"))
+headers = {"Authorization": "Bearer " + (config / "admin-token").read_text().strip()}
+with httpx.Client(base_url="https://127.0.0.1:18080", verify=context, headers=headers) as client:
+    monitoring = client.get("/api/admin/monitoring").json()
+    assert monitoring["config"]["enabled"] == ["memory", "docker"]
+    assert monitoring["config"]["interval_seconds"] == 2
+    assert any(token["name"] == "offline-smoke" for token in client.get("/api/admin/tokens").json())
+print("Upgrade preserved access tokens and monitoring settings.")
+PY
+"$HOME/agent upgraded/stop.sh"
 printf '\nchanged\n' >> "$BUNDLE/OFFLINE_README.md"
 if "$BUNDLE/install.sh" --prefix "$HOME/must-not-install" --reuse-config; then
   echo "Tampered bundle unexpectedly installed" >&2
