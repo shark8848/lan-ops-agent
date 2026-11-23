@@ -1,4 +1,53 @@
-# Ubuntu 22.04 离线安装包
+# 离线安装包
+
+本分支保存独立下载文件；本次 ARM64 发布未修改 `main`，原 Ubuntu 安装包继续保留。
+请按操作系统和 CPU 架构选择，不能混用。私有仓库下载需要登录有权限的 GitHub 账户，
+打开文件后使用 **Download raw file** 下载，不要保存 GitHub 的 HTML 预览页面。
+
+## CentOS 7 AltArch / ARM64：0.3.1
+
+适用 **aarch64 / glibc 2.17**，内置 Python 3.12.16、31 个应用依赖 wheel、
+构建后的 Portal 和安装/启停脚本。不使用或修改系统 Python 3.12.3，无需联网安装依赖。
+
+- [ARM64 安装包（约 47 MiB）](lan-ops-agent-0.3.1-centos7-aarch64.tar.gz)
+- [SHA-256 校验文件](lan-ops-agent-0.3.1-centos7-aarch64.tar.gz.sha256)
+- [安装、自定义路径、保留原目录升级及回退说明](CENTOS7_AARCH64.md)
+- [对应源码及构建脚本快照](lan-ops-agent-0.3.1-source.tar.gz) / [源码校验文件](lan-ops-agent-0.3.1-source.tar.gz.sha256)
+
+源码快照对应 `BUILD_INFO.json` 中记录的本地构建提交
+`6db46008e451e4d7d1f5af273db356ef54261846`，该源码提交未推送到 `main`。
+安装包 SHA-256：
+
+```text
+79a4b16c0cc30d731c4b44d0953eb937778ac83a3bae05af2332f1e93dd03d77
+```
+
+将包和校验文件传入服务器后，使用普通用户按与 Ubuntu 版相同的步骤安装：
+
+```bash
+sha256sum -c lan-ops-agent-0.3.1-centos7-aarch64.tar.gz.sha256
+tar -xzf lan-ops-agent-0.3.1-centos7-aarch64.tar.gz
+cd lan-ops-agent-0.3.1-centos7-aarch64
+./install.sh --server-name 10.86.25.147 --port 8080
+~/lan-ops-agent/start.sh
+~/lan-ops-agent/status.sh
+~/lan-ops-agent/stop.sh
+```
+
+将 IP 替换为管理电脑实际访问的服务器地址。默认目录为 `~/lan-ops-agent`，
+可以使用 `--prefix` 自定义。已有安装不能直接覆盖，使用说明中的
+`--reuse-config` 和同路径切换步骤，保留原配置、工作区、Token 和状态数据库。
+访问 `https://服务器IP:8080/portal/`，先在可信电脑配置信任本机生成的 `server.crt`；
+管理员 Token 位于 `~/.config/lan-agent/admin-token`。
+
+**验证范围：** 47 项 Python 测试通过；包内 15 个 ELF 文件均为 ARM64，所需 glibc
+最高版本为 2.17。在断网、普通用户的 CentOS 7 ARM64 用户空间模拟环境执行了安装、
+依赖检查、HTTPS、Portal、授权、ARM shell 任务、MCP、监控及复用配置安装。
+这不是在真实 CentOS 7 旧内核上的验证。QEMU 不支持部分网卡 ioctl，并改变进程
+命令行；原生启停身份检查未为模拟器放宽。旧内核 pidfd 回退行为、风险和首次部署
+检查项详见安装说明。CentOS 7 已结束生命周期，本包不能替代系统安全更新。
+
+## Ubuntu 22.04 / x86_64：0.3.0（原版本保留）
 
 目标环境：Ubuntu 22.04、x86_64、glibc 2.35 或兼容版本，使用普通用户安装。
 包内包含 CPython 3.12.16、全部 Python 运行依赖、已构建的管理 Portal、
