@@ -1,8 +1,51 @@
 # 离线安装包
 
-本分支保存独立下载文件；本次 ARM64 发布未修改 `main`，原 Ubuntu 安装包继续保留。
+本分支保存独立下载文件；CentOS ARM64 和 x86_64 发布均未修改 `main`，已有安装包继续保留。
 请按操作系统和 CPU 架构选择，不能混用。私有仓库下载需要登录有权限的 GitHub 账户，
 打开文件后使用 **Download raw file** 下载，不要保存 GitHub 的 HTML 预览页面。
+
+## CentOS 7 Core / x86_64：0.3.1
+
+适用 **x86_64 / glibc 2.17**，与 Ubuntu 包虽然架构相同，但 glibc 下限不同，
+不能混用。内置 Python 3.12.16、全部运行依赖和 Portal，不使用或修改系统 Python 3.10.13。
+安装和启停步骤与另外两个平台一致，无需联网、Node.js、pip 或编译器。
+
+- [CentOS 7 x86_64 安装包（约 52 MiB）](lan-ops-agent-0.3.1-centos7-x86_64.tar.gz)
+- [SHA-256 校验文件](lan-ops-agent-0.3.1-centos7-x86_64.tar.gz.sha256)
+- [安装、自定义目录、保留配置升级及回退说明](CENTOS7_X86_64.md)
+- [对应源码和构建脚本](lan-ops-agent-0.3.1-centos7-x86_64-source.tar.gz) / [源码校验文件](lan-ops-agent-0.3.1-centos7-x86_64-source.tar.gz.sha256)
+
+源码快照对应构建提交 `ce1db6d431523ae6d1e36f6d48eb20a6b745358a`，未推送到 `main`。
+安装包 SHA-256：
+
+```text
+6e7cabaedbb56a9668126c704fad18618ea17423b916379b58bf3ead761c0025
+```
+
+使用普通用户执行，将 IP 替换为管理电脑实际访问的服务器地址：
+
+```bash
+sha256sum -c lan-ops-agent-0.3.1-centos7-x86_64.tar.gz.sha256
+tar -xzf lan-ops-agent-0.3.1-centos7-x86_64.tar.gz
+cd lan-ops-agent-0.3.1-centos7-x86_64
+./install.sh --server-name 10.98.23.37 --port 8080
+~/lan-ops-agent/start.sh
+~/lan-ops-agent/status.sh
+~/lan-ops-agent/stop.sh
+```
+
+默认安装到 `~/lan-ops-agent`，可用 `--prefix` 指定。已有安装请按说明使用
+`--reuse-config` 和同路径切换，不要覆盖运行中的程序。默认只读、接入 IP 白名单为空。
+Portal 地址为 `https://服务器IP:8080/portal/`；需信任本地生成的 `server.crt`，
+管理员 Token 位于 `~/.config/lan-agent/admin-token`，不要关闭证书校验。
+
+**验证范围：** 在断网、普通用户的原生 CentOS 7 x86_64 / glibc 2.17 容器完成
+安装、启动/停止、重复启动、进程身份防误杀、HTTPS/API/MCP、目录迁移、
+复用配置升级及包完整性检查；CPU/内存/磁盘/网卡采集原语通过。
+15 个 ELF 文件均为 x86_64，所需 glibc 最高版本为 2.17。
+模拟 pidfd 的 ENOSYS 后，也实际停止了服务；安装/旧内核兼容单元测试共 8 项通过。
+容器共享构建机内核，不代表已在真实 CentOS 7 旧内核或用户服务器验证。
+CentOS 7 已结束生命周期，本包不能代替系统安全更新。
 
 ## CentOS 7 AltArch / ARM64：0.3.1
 
